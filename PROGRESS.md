@@ -1,7 +1,4 @@
 # PROGRESS
-
-## Terbaru (build #27 -> perbaikan)
-- Diimplementasikan: JVM target 17 (Java + Kotlin) lolos; fix `sbn` tidak ada di scope `postEvent` (GoPayNotificationService.kt, kini `postedAt` dikirim sebagai parameter); gradle.properties: Kotlin in-process; workflow web tanpa `cache: npm`.
-- Arsitektur: Express + SQLite + Telegram bot (server/), React + Vite (client/), Android listener GoPay (android/, Kotlin, Gradle 8.9, AGP 8.7.3, Kotlin 2.0.21), build via GitHub Actions (job web + android).
-- Bug tertunda: belum ada `package-lock.json` (opsional, lalu aktifkan lagi cache npm + `npm ci`); verifikasi build #28.
-- Langkah berikutnya: commit perubahan, jalankan build, lanjut fase berikutnya setelah konfirmasi Kitsune.
+- v2.0.0: app Android all-in-one (WebView + SQLite lokal + listener GoPay terintegrasi), QRIS statis→dinamis, logo Emy Pos,
+  pencarian foto Google/Pinterest tanpa API, scan barcode, alur manual diperjelas.
+- Belum diuji di perangkat nyata (kode ditulis tanpa akses Android SDK). Build #1 di GitHub Actions perlu diperiksa.
