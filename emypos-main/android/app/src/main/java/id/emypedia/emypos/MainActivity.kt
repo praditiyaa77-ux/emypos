@@ -1,0 +1,163 @@
+package id.emypedia.emypos
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.WindowInsets
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.Toast
+import androidx.webkit.WebViewAssetLoader
+import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.Executors
+
+/** Satu-satunya layar: WebView yang memuat UI Emy Pos (React) dari aset lokal. Tidak butuh server. */
+class MainActivity : Activity(), Host {
+    private lateinit var webView: WebView
+    private lateinit var api: Api
+    private val executor = Executors.newFixedThreadPool(4)
+    private var imageCb: ((Uri?) -> Unit)? = null
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        api = Api(applicationContext, this)
+
+        File(filesDir, "media/products").mkdirs(); File(filesDir, "media/qris").mkdirs()
+        val loader = WebViewAssetLoader.Builder()
+            .setDomain("appassets.androidplatform.net")
+            .addPathHandler("/files/", WebViewAssetLoader.InternalStoragePathHandler(this, File(filesDir, "media")))
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
+        webView = WebView(this).apply {
+            setBackgroundColor(0xFFF5F5F2.toInt())
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                allowFileAccess = false
+                allowContentAccess = false
+                textZoom = 100
+                mediaPlaybackRequiresUserGesture = true
+                cacheMode = WebSettings.LOAD_DEFAULT
+            }
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? = loader.shouldInterceptRequest(request.url)
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val u = request.url
+                    if (u.host == "appassets.androidplatform.net") return false
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, u)) }
+                    return true
+                }
+            }
+            addJavascriptInterface(Bridge(), "EmyNative")
+        }
+
+        val root = FrameLayout(this).apply { setBackgroundColor(0xFFF5F5F2.toInt()); addView(webView, FrameLayout.LayoutParams(-1, -1)) }
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                v.setPadding(b.left, b.top, b.right, b.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+            }
+            insets
+        }
+        setContentView(root)
+        window.statusBarColor = Color.parseColor("#F5F5F2")
+        window.navigationBarColor = Color.parseColor("#F5F5F2")
+
+        webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html")
+        // Unduh modul scanner lebih awal supaya scan pertama tidak menunggu.
+        runCatching { ModuleInstall.getClient(this).deferredInstall(GmsBarcodeScanning.getClient(this)) }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() { moveTaskToBack(true) }
+
+    override fun onDestroy() { executor.shutdown(); webView.destroy(); super.onDestroy() }
+
+    // ---------------- JS bridge ----------------
+    inner class Bridge {
+        @JavascriptInterface
+        fun request(id: String, method: String, path: String, body: String, token: String) {
+            executor.execute {
+                try { api.handle(method, path, body, token) { status, json -> resolve(id, status, json) } }
+                catch (e: Throwable) { resolve(id, 500, JSONObject().put("error", e.message ?: "Kesalahan tak dikenal").toString()) }
+            }
+        }
+    }
+
+    private fun resolve(id: String, status: Int, json: String) {
+        val js = "window.__emyResolve(${JSONObject.quote(id)},$status,${JSONObject.quote(json)})"
+        runOnUiThread { if (!isDestroyed) webView.evaluateJavascript(js, null) }
+    }
+
+    // ---------------- Host (fitur native) ----------------
+    override fun pickImage(cb: (Uri?) -> Unit) {
+        runOnUiThread {
+            imageCb = cb
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "image/*" }
+            try { startActivityForResult(i, REQ_IMAGE) } catch (e: Exception) { imageCb = null; cb(null) }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_IMAGE) {
+            val cb = imageCb; imageCb = null
+            cb?.invoke(if (resultCode == RESULT_OK) data?.data else null)
+        }
+    }
+
+    override fun scanBarcode(qrOnly: Boolean, cb: (String?, String?) -> Unit) {
+        runOnUiThread {
+            val opts = GmsBarcodeScannerOptions.Builder().apply {
+                if (qrOnly) setBarcodeFormats(Barcode.FORMAT_QR_CODE) else setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS)
+                enableAutoZoom()
+            }.build()
+            GmsBarcodeScanning.getClient(this, opts).startScan()
+                .addOnSuccessListener { b -> val v = b.rawValue; if (v.isNullOrBlank()) cb(null, "Kode tidak terbaca.") else cb(v, null) }
+                .addOnCanceledListener { cb(null, null) }
+                .addOnFailureListener { e -> cb(null, "Scanner kamera tidak tersedia (${e.message ?: "butuh Google Play Services"}). Ketik kode secara manual.") }
+        }
+    }
+
+    override fun openNotificationAccess() {
+        runOnUiThread {
+            val detail = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
+                Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(this, GoPayNotificationService::class.java).flattenToString())
+            try { if (Build.VERSION.SDK_INT >= 30) startActivity(detail) else startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            catch (e: Exception) { runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }.onFailure { Toast.makeText(this, "Buka Pengaturan → Akses notifikasi secara manual.", Toast.LENGTH_LONG).show() } }
+        }
+    }
+
+    override fun openBatterySettings() {
+        runOnUiThread { runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } }
+    }
+
+    override fun isNotificationAccessEnabled(): Boolean {
+        val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: return false
+        return flat.split(":").any { ComponentName.unflattenFromString(it)?.packageName == packageName }
+    }
+
+    private companion object { const val REQ_IMAGE = 4101 }
+}
