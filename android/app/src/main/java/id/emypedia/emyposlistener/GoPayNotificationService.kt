@@ -36,10 +36,11 @@ class GoPayNotificationService : NotificationListenerService() {
 
         val identity = "${sbn.packageName}:${sbn.key}:${sbn.postTime}:$title:$text"
         val eventId = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()).joinToString("") { "%02x".format(it) }
-        executor.execute { postEvent(baseUrl, token, sbn.packageName, title, text, amount.toInt(), eventId) }
+        val postedAt = sbn.postTime
+        executor.execute { postEvent(baseUrl, token, sbn.packageName, title, text, amount.toInt(), postedAt, eventId) }
     }
 
-    private fun postEvent(baseUrl: String, token: String, pkg: String, title: String, text: String, amount: Int, eventId: String) {
+    private fun postEvent(baseUrl: String, token: String, pkg: String, title: String, text: String, amount: Int, postedAt: Long, eventId: String) {
         var connection: HttpURLConnection? = null
         try {
             connection = (URL("$baseUrl/api/device/gopay-notification").openConnection() as HttpURLConnection).apply {
@@ -55,7 +56,7 @@ class GoPayNotificationService : NotificationListenerService() {
                 put("title", title)
                 put("text", text)
                 put("amount", amount)
-                put("postedAt", sbn.postTime)
+                put("postedAt", postedAt)
                 put("eventId", eventId)
             }.toString()
             connection.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
