@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useState } from "react";
 import {
   X, Search, ImagePlus, CreditCard, Clock3, CheckCircle2, RefreshCw, QrCode, ScanBarcode,
-  Upload, Camera, Trash2, AlertTriangle, BellRing, BatteryCharging
+  Upload, Camera, Images, Trash2, AlertTriangle, BellRing, BatteryCharging
 } from "lucide-react";
 import { api, isNative } from "./native.js";
 
@@ -158,6 +158,13 @@ function ProductModal({ modal, close, refresh, notify }) {
     try { const r = await api("/api/images/save", { method: "POST", body: JSON.stringify({ url: im.image, fallback: im.thumbnail }) }); set("image_url", r.url); notify("Foto disimpan di HP."); }
     catch (e) { notify(e.message); } finally { setSaving(false); }
   }
+  async function pickPhoto(source) {
+    setSaving(true);
+    try {
+      const r = await api("/api/native/photo", { method: "POST", body: JSON.stringify({ source }) });
+      if (r.url) { set("image_url", r.url); notify("Foto disimpan di HP."); }
+    } catch (e) { notify(e.message); } finally { setSaving(false); }
+  }
   async function scan() {
     try {
       const r = await api("/api/native/scan", { method: "POST", body: "{}" });
@@ -176,12 +183,13 @@ function ProductModal({ modal, close, refresh, notify }) {
     <div className="modal-head"><div><span className="eyebrow">PRODUCT CATALOG</span><h2>{modal.product ? "Edit produk" : "Produk baru"}</h2></div><button type="button" className="modal-close" onClick={close}><X/></button></div>
     <label>Nama produk<input required value={form.name} onChange={e => set("name", e.target.value)}/></label>
     <div className="form-row">
-      <label>Barcode / SKU<span className="input-with-btn"><input value={form.sku || ""} onChange={e => set("sku", e.target.value)} inputMode="numeric" placeholder="Scan atau ketik"/>{isNative && <button type="button" className="btn secondary small" onClick={scan} title="Scan barcode"><ScanBarcode size={15}/></button>}</span></label>
+      <label>Barcode / SKU<span className="input-with-btn"><input value={form.sku || ""} onChange={e => set("sku", e.target.value)} inputMode="numeric" placeholder="Kosongkan = dibuat otomatis"/>{isNative && <button type="button" className="btn secondary small" onClick={scan} title="Scan barcode"><ScanBarcode size={15}/></button>}</span></label>
       <label>Kategori<input value={form.category} onChange={e => set("category", e.target.value)}/></label>
     </div>
     <div className="form-row"><label>Harga jual (Rp)<input required type="number" min="0" value={form.price} onChange={e => set("price", e.target.value)}/></label><label>Harga modal (Rp)<input type="number" min="0" value={form.cost} onChange={e => set("cost", e.target.value)}/></label></div>
     <label>Stok<input type="number" min="0" value={form.stock} onChange={e => set("stock", e.target.value)}/></label>
     <label>Foto produk<span className="input-with-btn">{form.image_url && <img className="photo-preview" src={form.image_url} alt=""/>}<input value={form.image_url || ""} onChange={e => set("image_url", e.target.value)} placeholder="https://… atau cari di bawah"/></span></label>
+    {isNative && <div className="qris-actions"><button type="button" className="btn secondary small" disabled={saving} onClick={() => pickPhoto("camera")}><Camera size={14}/> Foto dengan kamera</button><button type="button" className="btn secondary small" disabled={saving} onClick={() => pickPhoto("gallery")}><Images size={14}/> Pilih dari galeri</button></div>}
     <div className="seg"><button type="button" className={source === "google" ? "on" : ""} onClick={() => { setSource("google"); findImages(search, "google"); }}>Google</button><button type="button" className={source === "pinterest" ? "on" : ""} onClick={() => { setSource("pinterest"); findImages(search, "pinterest"); }}>Pinterest</button></div>
     <div className="image-search"><div className="search-box compact"><Search size={15}/><input placeholder={`Cari foto produk di ${source === "google" ? "Google" : "Pinterest"}…`} value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); findImages(); } }}/></div><button type="button" className="btn secondary small" onClick={() => findImages()} disabled={!search || searching}><ImagePlus size={14}/> {searching ? "Mencari…" : "Cari"}</button></div>
     {saving && <small className="tiny-note">Mengunduh foto…</small>}
@@ -258,9 +266,9 @@ export function SettingsPage({ notify }) {
         {s?.lastSeen && <small className="muted last-seen">Terakhir terbaca: <b>{s.lastSeen.title || s.lastSeen.package}</b> — {s.lastSeen.verdict}</small>}
       </div></div>
 
-      <div className="panel integration-card"><div className="integration-icon telegram">✈</div><div><h3>Telegram Bot</h3><p className="muted">Kirim notifikasi transaksi ke Telegram (opsional).</p><Pill on={s?.telegram}/>
+      <div className="panel integration-card"><div className="integration-icon telegram">✈</div><div><h3>Telegram Bot</h3><p className="muted">Notifikasi transaksi + stok menipis, dan perintah admin lewat chat (laporan omzet/laba, tambah produk dengan foto). Ketik /help ke bot.</p><Pill on={s?.telegram}/>{s?.botStatus && <small className="muted last-seen">Status bot: <b>{s.botStatus}</b></small>}
         <label className="set-field">Bot token<input type="password" value={tg.token} onChange={e => setTg({ ...tg, token: e.target.value })} placeholder={s?.telegramTokenSet ? "•••••• (tersimpan)" : "123456:ABC…"}/></label>
-        <label className="set-field">Chat ID<input value={tg.chatId} onChange={e => setTg({ ...tg, chatId: e.target.value })} placeholder="mis. 123456789"/></label>
+        <label className="set-field">Chat ID admin (boleh lebih dari satu, pisahkan koma)<input value={tg.chatId} onChange={e => setTg({ ...tg, chatId: e.target.value })} placeholder="mis. 123456789, 987654321"/></label>
         <div className="qris-actions"><button className="btn primary small" disabled={busy} onClick={() => run(() => api("/api/settings/telegram", { method: "POST", body: JSON.stringify(tg) }).then(() => { setTg(t => ({ ...t, token: "" })); load(); }), "Telegram disimpan.")}>Simpan</button><button className="btn secondary small" disabled={busy} onClick={() => run(() => api("/api/settings/telegram/test", { method: "POST", body: "{}" }), "Pesan tes Telegram terkirim.")}>Kirim tes</button></div>
       </div></div>
 
