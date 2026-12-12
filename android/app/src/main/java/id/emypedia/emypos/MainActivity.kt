@@ -2,12 +2,14 @@ package id.emypedia.emypos
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.WindowInsets
 import android.webkit.JavascriptInterface
@@ -18,6 +20,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import androidx.webkit.WebViewAssetLoader
 import com.google.android.gms.common.moduleinstall.ModuleInstall
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -33,6 +36,8 @@ class MainActivity : Activity(), Host {
     private lateinit var api: Api
     private val executor = Executors.newFixedThreadPool(4)
     private var imageCb: ((Uri?) -> Unit)? = null
+    private var cameraCb: ((Uri?) -> Unit)? = null
+    private var cameraUri: Uri? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -85,6 +90,10 @@ class MainActivity : Activity(), Host {
         window.navigationBarColor = Color.parseColor("#F5F5F2")
 
         webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html")
+        // Izin notifikasi (Android 13+) agar tanda "Bot Telegram aktif" terlihat; bot tetap jalan walau ditolak.
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 4102)
+        BotService.ensure(applicationContext)
         // Unduh modul scanner lebih awal supaya scan pertama tidak menunggu.
         runCatching { ModuleInstall.getClient(this).deferredInstall(GmsBarcodeScanning.getClient(this)) }
     }
@@ -119,9 +128,35 @@ class MainActivity : Activity(), Host {
         }
     }
 
+    override fun takePhoto(cb: (Uri?) -> Unit) {
+        runOnUiThread {
+            try {
+                val dir = File(cacheDir, "camera").apply { mkdirs() }
+                dir.listFiles()?.forEach { it.delete() } // bersihkan foto sementara sebelumnya
+                val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", File(dir, "shot-${System.currentTimeMillis()}.jpg"))
+                cameraUri = uri; cameraCb = cb
+                val i = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                    putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                    clipData = ClipData.newRawUri("", uri)
+                    addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivityForResult(i, REQ_CAMERA)
+            } catch (e: Exception) {
+                cameraCb = null; cameraUri = null
+                Toast.makeText(this, "Kamera tidak tersedia di HP ini.", Toast.LENGTH_LONG).show()
+                cb(null)
+            }
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_CAMERA) {
+            val cb = cameraCb; cameraCb = null
+            val u = cameraUri; cameraUri = null
+            cb?.invoke(if (resultCode == RESULT_OK) u else null)
+        }
         if (requestCode == REQ_IMAGE) {
             val cb = imageCb; imageCb = null
             cb?.invoke(if (resultCode == RESULT_OK) data?.data else null)
@@ -159,5 +194,5 @@ class MainActivity : Activity(), Host {
         return flat.split(":").any { ComponentName.unflattenFromString(it)?.packageName == packageName }
     }
 
-    private companion object { const val REQ_IMAGE = 4101 }
+    private companion object { const val REQ_IMAGE = 4101; const val REQ_CAMERA = 4103 }
 }
