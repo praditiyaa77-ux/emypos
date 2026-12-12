@@ -13,7 +13,7 @@ import java.util.Locale
 import java.util.TimeZone
 
 /** Database lokal Emy Pos (SQLite). Skema sama dengan versi server/web. */
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "emypos.db", null, 1) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "emypos.db", null, 2) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
@@ -34,7 +34,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx.applicationCon
         db.execSQL("""CREATE TABLE transaction_items (
             id INTEGER PRIMARY KEY AUTOINCREMENT, transaction_id INTEGER NOT NULL REFERENCES transactions(id),
             product_id INTEGER REFERENCES products(id), product_name TEXT NOT NULL,
-            qty INTEGER NOT NULL, price INTEGER NOT NULL, line_total INTEGER NOT NULL)""")
+            qty INTEGER NOT NULL, price INTEGER NOT NULL, line_total INTEGER NOT NULL, cost INTEGER)""")
         db.execSQL("""CREATE TABLE gopay_notifications (
             id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, package_name TEXT NOT NULL,
             title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', amount INTEGER,
@@ -48,7 +48,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx.applicationCon
         db.execSQL("CREATE INDEX idx_tx_status ON transactions(payment_status)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // v2: simpan modal per item saat transaksi, supaya laba akurat walau modal produk berubah.
+        if (oldVersion < 2) db.execSQL("ALTER TABLE transaction_items ADD COLUMN cost INTEGER")
+    }
 
     // ---- settings ----
     fun getSetting(key: String): String? =
@@ -57,6 +60,23 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx.applicationCon
     fun setSetting(key: String, value: String?) {
         if (value == null) writableDatabase.delete("settings", "key=?", arrayOf(key))
         else writableDatabase.execSQL("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", arrayOf(key, value))
+    }
+
+    /**
+     * Barcode otomatis bila SKU dikosongkan: EAN-13 internal (awalan 2 = pemakaian toko sendiri),
+     * berurutan, dengan digit cek yang benar sehingga bisa dicetak dan dipindai scanner biasa.
+     */
+    @Synchronized
+    fun nextBarcode(): String {
+        while (true) {
+            val seq = (getSetting("auto_sku_seq")?.toLongOrNull() ?: 0L) + 1
+            setSetting("auto_sku_seq", seq.toString())
+            val body = "2000" + seq.toString().padStart(8, '0')
+            var sum = 0
+            body.forEachIndexed { i, c -> val d = c - '0'; sum += if (i % 2 == 0) d else d * 3 }
+            val code = body + ((10 - sum % 10) % 10)
+            if (scalarLong("SELECT COUNT(*) FROM products WHERE sku=?", code) == 0L) return code
+        }
     }
 
     // ---- query helpers ----
