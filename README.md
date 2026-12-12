@@ -16,6 +16,14 @@ Lokal: `npm install && npm run build`, salin `dist/` ke `android/app/src/main/as
    (cek di Info Aplikasi bila beda). Tekan *Izinkan di latar belakang* supaya tidak dimatikan penghemat baterai.
 4. Tambah produk (scan barcode → nama & foto terisi otomatis bila ditemukan).
 
+## Bot Telegram (jalan di dalam app, tanpa server)
+Pengaturan → Telegram Bot: isi **Bot token** (@BotFather) dan **Chat ID admin** (boleh beberapa, pisahkan koma; ID kamu bisa dilihat dengan /id ke bot).
+Hanya Chat ID yang terdaftar yang boleh memakai perintah. HP harus online; muncul notifikasi kecil "Bot Telegram aktif". Matikan bot/server lain yang memakai token yang sama (konflik 409).
+- `/hari` `/kemarin` `/minggu` `/bulan` — jumlah transaksi, omzet, laba (laba = penjualan − modal − diskon)
+- `/stok` produk menipis · `/batas 5` ubah batas · `/cari kata` · notifikasi otomatis saat penjualan membuat stok ≤ batas
+- `/tambah` (ditanya satu per satu) atau `/tambah Nama | harga | modal | stok | barcode | kategori`; kirim sebagai **caption foto** untuk menyertakan foto
+- `/foto BARCODE` (caption pada foto) untuk menambah/ganti foto produk
+
 ## Alur pembayaran
 - **QRIS GoPay**: QRIS statis diubah menjadi dinamis (tag 01 = 12, tag 54 = nominal, CRC16 dihitung ulang) → pelanggan scan → notifikasi
   "QRIS diterima" dibaca listener → transaksi lunas otomatis (nominal harus sama, transaksi maksimal 15 menit terakhir; bila ada beberapa
