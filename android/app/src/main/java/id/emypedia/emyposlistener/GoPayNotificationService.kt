@@ -1,4 +1,3 @@
-
 package id.emypedia.emyposlistener
 
 import android.service.notification.NotificationListenerService
