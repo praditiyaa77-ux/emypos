@@ -18,6 +18,8 @@ interface Host {
     fun pickImage(cb: (Uri?) -> Unit)
     /** cb(nilai, pesanError). Keduanya null = dibatalkan pengguna. */
     fun scanBarcode(qrOnly: Boolean, cb: (String?, String?) -> Unit)
+    /** Ambil foto dengan kamera. cb(null) = dibatalkan / kamera tidak tersedia. */
+    fun takePhoto(cb: (Uri?) -> Unit)
     fun openNotificationAccess()
     fun openBatterySettings()
     fun isNotificationAccessEnabled(): Boolean
@@ -107,6 +109,7 @@ class Api(private val ctx: Context, private val host: Host) {
                 method == "POST" && path == "/api/settings/telegram" -> {
                     db.setSetting("telegram_token", json.optString("token").trim().ifBlank { null } ?: db.getSetting("telegram_token"))
                     db.setSetting("telegram_chat", json.optString("chatId").trim().ifBlank { null })
+                    BotService.ensure(ctx)
                     ok(j("ok" to true))
                 }
                 method == "POST" && path == "/api/settings/telegram/test" -> { Telegram.sendNow(db, "✅ Tes koneksi Emy Pos berhasil."); ok(j("ok" to true)) }
@@ -153,6 +156,16 @@ class Api(private val ctx: Context, private val host: Host) {
                     res.put("code", code)
                     res.put("local", db.row("SELECT * FROM products WHERE sku=?", code) ?: JSONObject.NULL)
                     ok(res)
+                }
+                method == "POST" && path == "/api/native/photo" -> {
+                    val cb: (Uri?) -> Unit = { uri ->
+                        if (uri == null) reply(200, j("cancelled" to true).toString())
+                        else Thread {
+                            try { reply(200, j("url" to ImageSearch.saveFromUri(ctx, uri)).toString()) }
+                            catch (e: Exception) { reply(400, j("error" to (e.message ?: "Foto gagal disimpan.")).toString()) }
+                        }.start()
+                    }
+                    if (json.optString("source") == "camera") host.takePhoto(cb) else host.pickImage(cb)
                 }
                 method == "POST" && path == "/api/native/scan" -> host.scanBarcode(false) { value, err ->
                     when {
@@ -211,7 +224,7 @@ class Api(private val ctx: Context, private val host: Host) {
             return r
         }
         return j("today" to agg(Db.startOfDayMs()), "month" to agg(Db.startOfMonthMs()),
-            "lowStock" to db.scalarLong("SELECT COUNT(*) FROM products WHERE stock<=5"),
+            "lowStock" to db.scalarLong("SELECT COUNT(*) FROM products WHERE stock<=?", TelegramBot.lowStockThreshold(db)),
             "productCount" to db.scalarLong("SELECT COUNT(*) FROM products"),
             "recent" to db.rows("SELECT invoice,total,payment_method,payment_status,created_at FROM transactions ORDER BY id DESC LIMIT 6"))
     }
@@ -222,7 +235,8 @@ class Api(private val ctx: Context, private val host: Host) {
         if (name.isEmpty() || name.length > 120) throw ApiError(400, "Nama produk wajib diisi (maks 120 karakter).")
         val price = b.optLong("price", -1); val cost = b.optLong("cost", 0); val stock = b.optLong("stock", 0)
         if (price < 0 || cost < 0 || stock < 0) throw ApiError(400, "Harga dan stok tidak boleh negatif.")
-        val sku = b.optString("sku").trim().ifEmpty { null }
+        // SKU kosong → dibuatkan barcode otomatis (EAN-13 internal).
+        val sku = b.optString("sku").trim().ifEmpty { null } ?: db.nextBarcode()
         val image = b.optString("image_url").trim().ifEmpty { null }
         if (image != null && !(image.startsWith("https://") || image.startsWith("http://"))) throw ApiError(400, "URL foto harus diawali https://")
         val category = b.optString("category").trim().ifEmpty { "Umum" }
@@ -266,6 +280,7 @@ class Api(private val ctx: Context, private val host: Host) {
         try {
             var subtotal = 0L
             val lines = ArrayList<Triple<JSONObject, Long, Long>>()
+            val sold = ArrayList<Pair<String, Long>>()
             for (i in 0 until itemsIn.length()) {
                 val it = itemsIn.getJSONObject(i)
                 val qty = it.optLong("qty"); if (qty < 1 || qty > 999) throw ApiError(400, "Jumlah produk tidak valid.")
@@ -288,11 +303,12 @@ class Api(private val ctx: Context, private val host: Host) {
             for ((p, qty, price) in lines) {
                 w.insertOrThrow("transaction_items", null, ContentValues().apply {
                     put("transaction_id", txId); put("product_id", p.getLong("id")); put("product_name", p.getString("name"))
-                    put("qty", qty); put("price", price); put("line_total", price * qty)
+                    put("qty", qty); put("price", price); put("line_total", price * qty); put("cost", p.getLong("cost"))
                 })
                 if (status == "paid") {
                     w.execSQL("UPDATE products SET stock=stock-?, updated_at=? WHERE id=?", arrayOf(qty, nowIso, p.getLong("id")))
                     w.insert("stock_movements", null, ContentValues().apply { put("product_id", p.getLong("id")); put("change_qty", -qty); put("reason", "Penjualan tunai"); put("transaction_id", txId); put("created_at", nowIso) })
+                    sold.add(p.getString("name") to (p.getLong("stock") - qty))
                 }
             }
             w.setTransactionSuccessful()
@@ -304,7 +320,10 @@ class Api(private val ctx: Context, private val host: Host) {
                     out.put("merchant", db.getSetting("qris_merchant") ?: "")
                     Telegram.sendAsync(ctx, "🟢 <b>MENUNGGU GOPAY MERCHANT</b>\nInvoice: $invoice\nTotal: ${Payments.rupiah(total)}\nMenunggu notifikasi pembayaran.")
                 }
-                "cash" -> Telegram.sendAsync(ctx, "💵 <b>TRANSAKSI TUNAI</b>\nInvoice: $invoice\nTotal: ${Payments.rupiah(total)}")
+                "cash" -> {
+                    Telegram.sendAsync(ctx, "💵 <b>TRANSAKSI TUNAI</b>\nInvoice: $invoice\nTotal: ${Payments.rupiah(total)}")
+                    TelegramBot.lowStockAlert(ctx, sold)
+                }
                 else -> Telegram.sendAsync(ctx, "🕒 <b>MENUNGGU VERIFIKASI MANUAL</b>\nInvoice: $invoice\nTotal: ${Payments.rupiah(total)}")
             }
             return out
@@ -330,6 +349,8 @@ class Api(private val ctx: Context, private val host: Host) {
         "telegram" to Telegram.ready(db),
         "telegramChat" to db.getSetting("telegram_chat"),
         "telegramTokenSet" to !db.getSetting("telegram_token").isNullOrBlank(),
+        "botStatus" to db.getSetting("bot_status"),
+        "lowStockThreshold" to TelegramBot.lowStockThreshold(db),
         "gopayListener" to host.isNotificationAccessEnabled(),
         "listenerPackage" to (db.getSetting("listener_package") ?: Payments.DEFAULT_PACKAGE),
         "lastSeen" to db.getSetting("listener_last_seen")?.let { runCatching { JSONObject(it) }.getOrNull() },
