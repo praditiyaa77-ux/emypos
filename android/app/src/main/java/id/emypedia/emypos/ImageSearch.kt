@@ -121,24 +121,49 @@ object ImageSearch {
         var err: Exception? = null
         for (u in candidates) {
             try {
-                val bytes = download(u)
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                if (opts.outWidth <= 0) throw RuntimeException("Bukan gambar yang valid")
-                var sample = 1
-                while (maxOf(opts.outWidth, opts.outHeight) / (sample * 2) >= 640) sample *= 2
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: throw RuntimeException("Gagal membaca gambar")
-                val r = 640f / maxOf(bmp.width, bmp.height)
-                val scaled = if (r < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * r).toInt(), (bmp.height * r).toInt(), true) else bmp
-                val flat = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888).also { b ->
-                    val cv = android.graphics.Canvas(b); cv.drawColor(0xFFFFFFFF.toInt()); cv.drawBitmap(scaled, 0f, 0f, null)
-                }
-                val name = MessageDigest.getInstance("SHA-1").digest(u.toByteArray()).joinToString("") { "%02x".format(it) }.take(16) + ".jpg"
-                File(mediaDir(ctx, "products"), name).outputStream().use { flat.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-                return "$ASSET_HOST/files/products/$name"
+                return storeBytes(ctx, download(u), u)
             } catch (e: Exception) { err = e }
         }
         throw RuntimeException("Gagal mengunduh gambar${err?.let { ": ${it.message}" } ?: ""}. Pilih gambar lain.")
+    }
+
+
+    /** Foto dari kamera / galeri HP (content URI) → kecilkan, putar sesuai EXIF, simpan lokal. */
+    fun saveFromUri(ctx: Context, uri: android.net.Uri): String {
+        val bytes = ctx.contentResolver.openInputStream(uri)?.use { ins ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16384); var n: Int
+            while (ins.read(buf).also { n = it } > 0) { out.write(buf, 0, n); if (out.size() > 30_000_000) throw RuntimeException("Foto terlalu besar") }
+            out.toByteArray()
+        } ?: throw RuntimeException("Foto tidak bisa dibuka")
+        return storeBytes(ctx, bytes, "local:" + System.nanoTime())
+    }
+
+    /** Decode, kecilkan (maks 640px), putar sesuai EXIF, ratakan ke latar putih, simpan sebagai JPEG. */
+    private fun storeBytes(ctx: Context, bytes: ByteArray, seed: String): String {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        if (opts.outWidth <= 0) throw RuntimeException("Bukan gambar yang valid")
+        var sample = 1
+        while (maxOf(opts.outWidth, opts.outHeight) / (sample * 2) >= 640) sample *= 2
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: throw RuntimeException("Gagal membaca gambar")
+        val degrees = runCatching {
+            when (android.media.ExifInterface(java.io.ByteArrayInputStream(bytes)).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        }.getOrDefault(0f)
+        val upright = if (degrees != 0f) Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, android.graphics.Matrix().apply { postRotate(degrees) }, true) else bmp
+        val r = 640f / maxOf(upright.width, upright.height)
+        val scaled = if (r < 1f) Bitmap.createScaledBitmap(upright, (upright.width * r).toInt(), (upright.height * r).toInt(), true) else upright
+        val flat = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888).also { b ->
+            val cv = android.graphics.Canvas(b); cv.drawColor(0xFFFFFFFF.toInt()); cv.drawBitmap(scaled, 0f, 0f, null)
+        }
+        val name = MessageDigest.getInstance("SHA-1").digest(seed.toByteArray()).joinToString("") { "%02x".format(it) }.take(16) + ".jpg"
+        File(mediaDir(ctx, "products"), name).outputStream().use { flat.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        return "$ASSET_HOST/files/products/$name"
     }
 
     private fun download(url: String): ByteArray {
