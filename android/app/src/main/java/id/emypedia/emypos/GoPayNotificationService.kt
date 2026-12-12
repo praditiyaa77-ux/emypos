@@ -33,5 +33,8 @@ class GoPayNotificationService : NotificationListenerService() {
         }
     }
 
+    /** Sistem mengikat listener ini saat HP menyala; sekalian pastikan bot Telegram ikut hidup. */
+    override fun onListenerConnected() { BotService.ensure(applicationContext) }
+
     override fun onDestroy() { executor.shutdown(); super.onDestroy() }
 }
